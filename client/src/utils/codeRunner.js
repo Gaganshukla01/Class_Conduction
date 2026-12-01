@@ -95,24 +95,65 @@ const cleanTraceback = (msg) => {
   return ("Traceback (most recent call last):\\n  " + text.slice(i)).replace(/File "<exec>"/g, 'File "main.py"').trim();
 };
 
+const PY_BOOT = [
+  "import builtins, sys",
+  "import cw",
+  "class _CWNeedInput(BaseException):",
+  "    pass",
+  "def _cw_input(prompt=''):",
+  "    prompt = '' if prompt is None else str(prompt)",
+  "    sys.stdout.write(prompt)",
+  "    sys.stdout.flush()",
+  "    value = cw.next()",
+  "    if value is None:",
+  "        raise _CWNeedInput()",
+  "    value = str(value)",
+  "    sys.stdout.write(value + chr(10))",
+  "    sys.stdout.flush()",
+  "    return value",
+  "builtins.input = _cw_input",
+].join(String.fromCharCode(10));
+
 self.onmessage = async (e) => {
-  const { code, stdin } = e.data;
+  const { code, stdin, inputs } = e.data;
   try {
     if (!pyodide) {
       send({ type: "loading", text: "Loading Python runtime (first run only, ~10 MB)…" });
       pyodide = await loadPyodide();
     }
+    // values typed in the STDIN box first, then values typed in the console while the program ran
     const lines = String(stdin || "").split(/\\r?\\n/);
     if (lines.length && lines[lines.length - 1] === "") lines.pop();
-    pyodide.setStdin({ stdin: () => (lines.length ? lines.shift() : undefined) });
-    pyodide.setStdout({ batched: (s) => send({ type: "out", text: s }) });
-    pyodide.setStderr({ batched: (s) => send({ type: "err", text: s }) });
+    const queue = lines.concat(inputs || []);
+    let needed = false;
+    pyodide.registerJsModule("cw", {
+      next: () => {
+        if (queue.length) return queue.shift();
+        needed = true;
+        return undefined;
+      },
+    });
+    pyodide.setStdin({ stdin: () => (queue.length ? queue.shift() : undefined) });
+    const dec = (stream) => {
+      const d = new TextDecoder();
+      return { write: (buf) => { send({ type: stream, text: d.decode(buf, { stream: true }) }); return buf.length; } };
+    };
+    pyodide.setStdout(dec("out"));
+    pyodide.setStderr(dec("err"));
     send({ type: "started" });
     try { await pyodide.loadPackagesFromImports(code); } catch (_) { /* ignore: import error shows below */ }
     // fresh namespace per run so variables from the last run do not leak
     const globals = pyodide.globals.get("dict")();
     try {
+      await pyodide.runPythonAsync(PY_BOOT, { globals });
       await pyodide.runPythonAsync(code, { globals });
+      await pyodide.runPythonAsync("import sys; sys.stdout.flush(); sys.stderr.flush()", { globals });
+    } catch (err) {
+      if (needed) {
+        send({ type: "needInput" });
+        return;
+      }
+      throw err;
     } finally {
       globals.destroy();
     }
@@ -176,7 +217,7 @@ export function runJavaScript(code, stdin = "", { timeoutMs = 5000 } = {}) {
 }
 
 // --------------------------------- Python ----------------------------------
-export function runPython(code, stdin = "", { timeoutMs = 10000, loadTimeoutMs = 60000, onStatus } = {}) {
+export function runPython(code, stdin = "", { timeoutMs = 10000, loadTimeoutMs = 60000, onStatus, inputs = [] } = {}) {
   return new Promise((resolve) => {
     if (!pyWorker) pyWorker = makeWorker(PY_WORKER_SOURCE).worker;
     const w = pyWorker;
@@ -201,7 +242,7 @@ export function runPython(code, stdin = "", { timeoutMs = 10000, loadTimeoutMs =
       pyCancel = null;
       w.onmessage = null;
       w.onerror = null;
-      resolve({ stdout: out.join("\n"), stderr: err.join("\n"), ms: Math.round(performance.now() - start), ...extra });
+      resolve({ stdout: out.join("").replace(/\n$/, ""), stderr: err.join("").replace(/\n$/, ""), ms: Math.round(performance.now() - start), ...extra });
     };
     pyCancel = () => {
       w.terminate();
@@ -219,6 +260,7 @@ export function runPython(code, stdin = "", { timeoutMs = 10000, loadTimeoutMs =
       } else if (m.type === "out") out.push(m.text);
       else if (m.type === "err") err.push(m.text);
       else if (m.type === "done") finish({ success: true });
+      else if (m.type === "needInput") finish({ success: true, needInput: true });
       else if (m.type === "error") finish({ success: false, error: m.text });
     };
     w.onerror = () => {
@@ -228,7 +270,7 @@ export function runPython(code, stdin = "", { timeoutMs = 10000, loadTimeoutMs =
         error: "Python runtime failed to load. It is downloaded from cdn.jsdelivr.net on first use - check your internet connection.",
       });
     };
-    w.postMessage({ code, stdin });
+    w.postMessage({ code, stdin, inputs });
   });
 }
 

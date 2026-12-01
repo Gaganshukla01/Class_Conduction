@@ -31,6 +31,12 @@ import {
   formatResult,
   cancelAll,
 } from "../utils/codeRunner";
+import {
+  handleEditorKey,
+  getCompletions,
+  applyCompletion,
+  getCaretCoordinates,
+} from "../utils/editorTools";
 const CodeEditor = () => {
   const { userData, backend_url } = useContext(AppContent);
   useNavOffset(); // the site navbar sits above this page: size the editor to (viewport - navbar)
@@ -49,6 +55,14 @@ const CodeEditor = () => {
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [suggestions, setSuggestions] = useState([]);
   const [cursorPosition, setCursorPosition] = useState(0);
+  const [suggestIndex, setSuggestIndex] = useState(0);
+  const completionRef = useRef(null); // { from, to } range the chosen suggestion replaces
+  // Python input(): the program pauses here and the user types the answer in the console
+  const [awaitingInput, setAwaitingInput] = useState(false);
+  const [consoleInput, setConsoleInput] = useState("");
+  const awaitingRef = useRef(false);
+  const typedInputsRef = useRef([]);
+  const consoleInputRef = useRef(null);
   const [theme, setTheme] = useState("dark");
   const [showOutput, setShowOutput] = useState(true);
   const [isOutputMaximized, setIsOutputMaximized] = useState(false);
@@ -431,31 +445,6 @@ const CodeEditor = () => {
     },
   };
 
-  // Calculate suggestion position
-  const calculateSuggestionPosition = (textarea, cursorPos) => {
-    if (!textarea) return { top: 0, left: 0 };
-
-    const text = textarea.value.substring(0, cursorPos);
-    const lines = text.split("\n");
-    const currentLineIndex = lines.length - 1;
-    const currentLineText = lines[currentLineIndex] || "";
-
-    const textareaRect = textarea.getBoundingClientRect();
-    const scrollTop = textarea.scrollTop;
-
-    const lineHeight = 25.6;
-    const charWidth = 9.6;
-
-    const lineTop = currentLineIndex * lineHeight - scrollTop;
-    const charPosition = currentLineText.length * charWidth;
-
-    const rightEdge = textareaRect.width - 280;
-    const left = Math.min(charPosition + 50, Math.max(rightEdge, 50));
-    const top = Math.max(lineTop + lineHeight + 5, 5);
-
-    return { top, left };
-  };
-
   // Handle input change
   // Quick-insert for the phone symbol bar: puts text at the cursor and keeps the keyboard open.
   const insertText = (text) => {
@@ -471,72 +460,93 @@ const CodeEditor = () => {
     });
   };
 
+  // Writes a new editor state (value + selection). Uses the browser's own text insertion where
+  // possible so Ctrl+Z / Ctrl+Y keep working like in a normal editor.
+  const applyEdit = (next, prev) => {
+    const el = textareaRef.current;
+    if (!el) return;
+    let p = 0;
+    const maxP = Math.min(prev.value.length, next.value.length);
+    while (p < maxP && prev.value[p] === next.value[p]) p++;
+    let q = 0;
+    const maxQ = Math.min(prev.value.length, next.value.length) - p;
+    while (q < maxQ && prev.value[prev.value.length - 1 - q] === next.value[next.value.length - 1 - q]) q++;
+    const removed = prev.value.length - p - q;
+    const inserted = next.value.slice(p, next.value.length - q);
+    let done = false;
+    try {
+      el.focus();
+      el.setSelectionRange(p, p + removed);
+      if (inserted) done = document.execCommand("insertText", false, inserted);
+      else if (removed) done = document.execCommand("delete");
+      else done = true;
+    } catch (_) {
+      done = false;
+    }
+    if (!done || el.value !== next.value) {
+      // fallback (older browsers): plain state update, undo history is lost for this step
+      setCodes((prevCodes) => ({ ...prevCodes, [activeLanguage]: next.value }));
+    }
+    requestAnimationFrame(() => {
+      const node = textareaRef.current;
+      if (!node) return;
+      node.setSelectionRange(next.start, next.end);
+    });
+  };
+
+  const hideSuggestions = () => {
+    setShowSuggestions(false);
+    completionRef.current = null;
+  };
+
+  // Look at the text before the caret and (re)build the suggestion list
+  const refreshSuggestions = (value, caret, force = false) => {
+    const el = textareaRef.current;
+    const found = getCompletions({ value, caret, lang: activeLanguage, force });
+    if (!found || !el) {
+      hideSuggestions();
+      return;
+    }
+    completionRef.current = { from: found.from, to: found.to };
+    const c = getCaretCoordinates(el, found.from);
+    const popupW = 280;
+    const popupH = Math.min(found.items.length, 8) * 30 + 12;
+    let left = c.left - el.scrollLeft + 16;
+    let top = c.top - el.scrollTop + c.height + 2;
+    left = Math.max(4, Math.min(left, el.clientWidth - popupW - 8));
+    if (top + popupH > el.clientHeight) top = Math.max(4, c.top - el.scrollTop - popupH - 2);
+    setSuggestionPosition({ top, left });
+    setSuggestions(found.items);
+    setSuggestIndex(0);
+    setShowSuggestions(true);
+  };
+
   const handleInputChange = (e) => {
     const value = e.target.value;
     const cursorPos = e.target.selectionStart;
 
-    // Update code for current language
     setCodes((prev) => ({
       ...prev,
       [activeLanguage]: value,
     }));
     setCursorPosition(cursorPos);
 
-    // Update suggestion position
-    if (textareaRef.current) {
-      const position = calculateSuggestionPosition(
-        textareaRef.current,
-        cursorPos
-      );
-      setSuggestionPosition(position);
-    }
-    // Handle autocomplete suggestions
-    const textBeforeCursor = value.substring(0, cursorPos);
-    const lastWordMatch = textBeforeCursor.match(/\b\w+$/);
-    const currentWord = lastWordMatch ? lastWordMatch[0] : "";
-
-    if (currentWord.length > 1) {
-      const matchingKeywords = languages[activeLanguage].keywords.filter(
-        (keyword) => keyword.toLowerCase().startsWith(currentWord.toLowerCase())
-      );
-
-      if (matchingKeywords.length > 0) {
-        setSuggestions(matchingKeywords.slice(0, 6));
-        setShowSuggestions(true);
-      } else {
-        setShowSuggestions(false);
-      }
+    const type = e.nativeEvent && e.nativeEvent.inputType;
+    if (type && type.startsWith("delete") && type !== "deleteContentBackward") {
+      hideSuggestions();
     } else {
-      setShowSuggestions(false);
+      refreshSuggestions(value, cursorPos);
     }
   };
 
-  // Handle suggestion selection
-  const handleSuggestionClick = (suggestion) => {
-    const textBeforeCursor = currentCode.substring(0, cursorPosition);
-    const textAfterCursor = currentCode.substring(cursorPosition);
-    const lastWordMatch = textBeforeCursor.match(/\b\w+$/);
-    const currentWord = lastWordMatch ? lastWordMatch[0] : "";
-
-    const newTextBefore = textBeforeCursor.substring(
-      0,
-      textBeforeCursor.length - currentWord.length
-    );
-    const newCode = newTextBefore + suggestion + textAfterCursor;
-
-    setCodes((prev) => ({
-      ...prev,
-      [activeLanguage]: newCode,
-    }));
-    setShowSuggestions(false);
-
-    setTimeout(() => {
-      if (textareaRef.current) {
-        const newCursorPos = newTextBefore.length + suggestion.length;
-        textareaRef.current.setSelectionRange(newCursorPos, newCursorPos);
-        textareaRef.current.focus();
-      }
-    }, 0);
+  // Accept a suggestion (click, Enter or Tab)
+  const handleSuggestionClick = (item) => {
+    const el = textareaRef.current;
+    if (!el || !completionRef.current || !item) return;
+    const prev = { value: el.value, start: el.selectionStart, end: el.selectionEnd };
+    const next = applyCompletion({ value: prev.value, caret: prev.start }, completionRef.current, item);
+    hideSuggestions();
+    applyEdit(next, prev);
   };
 
   // Clear current language code
@@ -661,7 +671,50 @@ const CodeEditor = () => {
   const usesPageApis = (code) =>
     /\b(document|window|localStorage|sessionStorage|getElementById|querySelector)\b/.test(code);
 
+  // One pass of a Python program. When the program calls input() and there is no value left, it stops
+  // and shows the prompt; once the user answers, the program is replayed with the answers so far.
+  const runPythonStep = async () => {
+    const result = await runPython(currentCode, stdin, {
+      inputs: typedInputsRef.current,
+      onStatus: (text) => setOutput(`⏳ ${text}\n`),
+    });
+    if (result.cancelled) {
+      awaitingRef.current = false;
+      setAwaitingInput(false);
+      setOutput("⏹ Stopped.");
+      return;
+    }
+    if (result.needInput) {
+      awaitingRef.current = true;
+      setAwaitingInput(true);
+      setOutputIsError(false);
+      setOutput(result.stdout + (result.stderr ? `\n${result.stderr}` : ""));
+      setTimeout(() => consoleInputRef.current && consoleInputRef.current.focus(), 30);
+      return;
+    }
+    awaitingRef.current = false;
+    setAwaitingInput(false);
+    setOutputIsError(!result.success);
+    setOutput(`${formatResult(result, { language: "python" })}\n\n⏱️ ${result.ms}ms`);
+  };
+
+  const submitConsoleInput = async () => {
+    if (!awaitingRef.current) return;
+    const value = consoleInput;
+    setConsoleInput("");
+    awaitingRef.current = false;
+    setAwaitingInput(false);
+    typedInputsRef.current = [...typedInputsRef.current, value];
+    setOutput((prev) => prev + value + "\n");
+    try {
+      await runPythonStep();
+    } finally {
+      if (!awaitingRef.current) setIsRunning(false);
+    }
+  };
+
   const runCode = async () => {
+    let keepRunning = false;
     if (!currentCode.trim()) {
       setOutput("❌ No code to execute. Please write some code first.");
       setOutputIsError(true);
@@ -671,6 +724,10 @@ const CodeEditor = () => {
     setIsRunning(true);
     setOutputIsError(false);
     setOutput("🚀 Running...\n");
+    awaitingRef.current = false;
+    setAwaitingInput(false);
+    setConsoleInput("");
+    typedInputsRef.current = [];
 
     try {
       let result;
@@ -706,10 +763,9 @@ const CodeEditor = () => {
           break;
         case "python":
           setShowPreview(false);
-          result = await runPython(currentCode, stdin, {
-            onStatus: (text) => setOutput(`⏳ ${text}\n`),
-          });
-          break;
+          await runPythonStep();
+          keepRunning = awaitingRef.current;
+          return;
         case "java":
         case "cpp":
           setShowPreview(false);
@@ -734,11 +790,19 @@ const CodeEditor = () => {
         `${formatResult(result, { language: activeLanguage })}\n\n⏱️ ${result.ms}ms`
       );
     } finally {
-      setIsRunning(false);
+      if (!keepRunning) setIsRunning(false);
     }
   };
 
-  const stopCode = () => cancelAll();
+  const stopCode = () => {
+    cancelAll();
+    if (awaitingRef.current) {
+      awaitingRef.current = false;
+      setAwaitingInput(false);
+      setIsRunning(false);
+      setOutput((prev) => prev + "\n⏹ Stopped.");
+    }
+  };
 
   // Format code based on language
   const formatCode = () => {
@@ -965,21 +1029,70 @@ const CodeEditor = () => {
     return result.join("\n");
   };
   const handleKeyDown = (e) => {
+    if (e.nativeEvent && e.nativeEvent.isComposing) return;
+
     // Format code on Ctrl+F
-    if (e.ctrlKey && e.key === "f") {
+    if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key === "f") {
       e.preventDefault();
       formatCode();
       return;
     }
 
-    if (e.key === "Escape") {
-      setShowSuggestions(false);
-    }
-    if (showSuggestions && (e.key === "Tab" || e.key === "Enter")) {
-      e.preventDefault();
-      if (suggestions.length > 0) {
-        handleSuggestionClick(suggestions[0]);
+    const el = textareaRef.current;
+    if (!el) return;
+
+    // keyboard control of the suggestion list (like VS Code)
+    if (showSuggestions && suggestions.length > 0) {
+      if (e.key === "ArrowDown" && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        setSuggestIndex((i) => (i + 1) % suggestions.length);
+        return;
       }
+      if (e.key === "ArrowUp" && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        setSuggestIndex((i) => (i - 1 + suggestions.length) % suggestions.length);
+        return;
+      }
+      if ((e.key === "Enter" || e.key === "Tab") && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
+        e.preventDefault();
+        handleSuggestionClick(suggestions[suggestIndex] || suggestions[0]);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        hideSuggestions();
+        return;
+      }
+    }
+
+    // Ctrl+Space: open suggestions on demand
+    if ((e.ctrlKey || e.metaKey) && e.code === "Space") {
+      e.preventDefault();
+      refreshSuggestions(el.value, el.selectionStart, true);
+      return;
+    }
+
+    if (e.key === "Escape") {
+      hideSuggestions();
+      return;
+    }
+    if (["ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"].includes(e.key)) {
+      hideSuggestions();
+    }
+
+    // typing helpers: auto-close brackets/quotes, smart Enter, Tab, Ctrl+Shift+Down (duplicate line) ...
+    const state = { value: el.value, start: el.selectionStart, end: el.selectionEnd };
+    const result = handleEditorKey(
+      e.key,
+      { ctrl: e.ctrlKey, shift: e.shiftKey, alt: e.altKey, meta: e.metaKey },
+      state,
+      activeLanguage
+    );
+    if (result) {
+      e.preventDefault();
+      applyEdit(result, state);
+      // brackets / quotes / Enter / Backspace: let the follow-up onChange decide about suggestions
+      if (e.key.length !== 1) hideSuggestions();
     }
   };
 
@@ -1230,7 +1343,8 @@ const CodeEditor = () => {
               value={currentCode}
               onChange={handleInputChange}
               onKeyDown={handleKeyDown}
-              onBlur={() => setTimeout(() => setShowSuggestions(false), 200)}
+              onBlur={() => setTimeout(hideSuggestions, 200)}
+              onClick={hideSuggestions}
               className={`w-full h-full p-3 sm:p-4 resize-none outline-none font-mono text-sm leading-relaxed ${
                 theme === "dark"
                   ? "bg-gray-900 text-white"
@@ -1238,8 +1352,12 @@ const CodeEditor = () => {
               } transition-colors`}
               placeholder={`Write your ${languages[activeLanguage].name} code here...`}
               spellCheck="false"
+              autoCapitalize="off"
+              autoCorrect="off"
+              autoComplete="off"
+              wrap="soft"
               style={{
-                tabSize: 2,
+                tabSize: 4,
                 fontFamily:
                   'Monaco, "Cascadia Code", "Roboto Mono", Consolas, "Courier New", monospace',
               }}
@@ -1248,31 +1366,42 @@ const CodeEditor = () => {
             {/* Autocomplete Suggestions */}
             {showSuggestions && suggestions.length > 0 && (
               <div
-                className={`absolute z-50 ${theme === "dark" ? "bg-gray-800" : "bg-white"} border ${
+                className={`absolute z-50 w-[280px] max-w-[90%] overflow-hidden ${theme === "dark" ? "bg-gray-800" : "bg-white"} border ${
                   theme === "dark" ? "border-gray-600" : "border-gray-300"
-                } rounded-lg shadow-2xl max-w-[80vw] sm:max-w-xs`}
+                } rounded-md shadow-2xl`}
                 style={{
                   top: suggestionPosition.top,
                   left: suggestionPosition.left,
                 }}
+                onMouseDown={(e) => e.preventDefault()}
               >
-                <div className="p-2">
-                  <div className="text-xs font-medium mb-2 text-gray-500">
-                    Suggestions
-                  </div>
-                  {suggestions.map((suggestion, index) => (
+                <div className="py-1 max-h-60 overflow-y-auto">
+                  {suggestions.map((item, index) => (
                     <button
-                      key={index}
-                      onClick={() => handleSuggestionClick(suggestion)}
-                      className={`w-full text-left px-3 py-2 rounded text-sm ${
-                        theme === "dark"
-                          ? "hover:bg-gray-700"
-                          : "hover:bg-gray-100"
-                      } transition-colors`}
+                      key={item.kind + item.label}
+                      type="button"
+                      ref={(node) => {
+                        if (node && index === suggestIndex) node.scrollIntoView({ block: "nearest" });
+                      }}
+                      onMouseEnter={() => setSuggestIndex(index)}
+                      onClick={() => handleSuggestionClick(item)}
+                      className={`w-full flex items-center gap-2 text-left px-2 py-1 text-sm transition-colors ${
+                        index === suggestIndex
+                          ? theme === "dark"
+                            ? "bg-blue-600 text-white"
+                            : "bg-blue-100 text-gray-900"
+                          : theme === "dark"
+                            ? "hover:bg-gray-700"
+                            : "hover:bg-gray-100"
+                      }`}
                     >
-                      <span className="font-mono font-medium">
-                        {suggestion}
+                      <span className="w-5 shrink-0 text-center text-[10px] font-bold opacity-70">
+                        {{ snippet: "{}", keyword: "K", builtin: "ƒ", member: "•", word: "ab", tag: "<>", property: "P", value: "V", function: "ƒ" }[item.kind] || "•"}
                       </span>
+                      <span className="font-mono font-medium truncate">{item.label}</span>
+                      {item.kind === "snippet" && (
+                        <span className="ml-auto text-xs opacity-60">snippet</span>
+                      )}
                     </button>
                   ))}
                 </div>
@@ -1360,6 +1489,37 @@ const CodeEditor = () => {
                     {output ||
                       "Output will appear here when you run your code..."}
                   </pre>
+                  {awaitingInput && activeLanguage === "python" && (
+                    <div
+                      className={`shrink-0 flex items-center gap-2 px-3 py-2 border-t ${
+                        theme === "dark" ? "border-gray-700 bg-gray-800" : "border-gray-200 bg-white"
+                      }`}
+                    >
+                      <span className="text-xs font-semibold text-yellow-500 whitespace-nowrap">input ▸</span>
+                      <input
+                        ref={consoleInputRef}
+                        value={consoleInput}
+                        onChange={(e) => setConsoleInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            submitConsoleInput();
+                          }
+                        }}
+                        placeholder="Type your answer and press Enter"
+                        autoComplete="off"
+                        spellCheck="false"
+                        className="flex-1 min-w-0 px-2 py-1 rounded font-mono text-sm bg-transparent outline-none border border-yellow-500/60 focus:border-yellow-400"
+                      />
+                      <button
+                        type="button"
+                        onClick={submitConsoleInput}
+                        className="px-3 py-1 rounded text-sm bg-yellow-500 text-black hover:bg-yellow-400"
+                      >
+                        Enter
+                      </button>
+                    </div>
+                  )}
                   {STDIN_LANGS.includes(activeLanguage) && (
                     <div
                       className={`border-t ${
@@ -1369,9 +1529,11 @@ const CodeEditor = () => {
                       }`}
                     >
                       <label className="block px-4 pt-2 text-xs uppercase tracking-wide opacity-70">
-                        Input (stdin) - one value per line, read by{" "}
                         {activeLanguage === "python"
-                          ? "input()"
+                          ? "Optional pre-filled input - one value per line (if empty, input() asks you in the console)"
+                          : "Input (stdin) - one value per line, read by "}{" "}
+                        {activeLanguage === "python"
+                          ? ""
                           : activeLanguage === "java"
                             ? "Scanner"
                             : activeLanguage === "cpp"
