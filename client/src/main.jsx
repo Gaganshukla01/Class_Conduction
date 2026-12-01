@@ -16,3 +16,10 @@ createRoot(document.getElementById("root")).render(
     </AppContextProvider>
   </BrowserRouter>
 );
+
+// Make the site installable (Install icon in the browser address bar / "Add to Home screen" on phones)
+if ("serviceWorker" in navigator && import.meta.env.PROD) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  });
+}

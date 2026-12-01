@@ -86,6 +86,9 @@ self.onmessage = async (e) => {
 const PY_WORKER_SOURCE = `
 importScripts("https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/pyodide.js");
 let pyodide = null;
+let cwQueue = []; // answers waiting to be read by input()
+let cwNeeded = false; // set when input() found the queue empty
+let cwRegistered = false;
 const send = (m) => self.postMessage(m);
 
 const cleanTraceback = (msg) => {
@@ -124,16 +127,20 @@ self.onmessage = async (e) => {
     // values typed in the STDIN box first, then values typed in the console while the program ran
     const lines = String(stdin || "").split(/\\r?\\n/);
     if (lines.length && lines[lines.length - 1] === "") lines.pop();
-    const queue = lines.concat(inputs || []);
-    let needed = false;
-    pyodide.registerJsModule("cw", {
-      next: () => {
-        if (queue.length) return queue.shift();
-        needed = true;
-        return undefined;
-      },
-    });
-    pyodide.setStdin({ stdin: () => (queue.length ? queue.shift() : undefined) });
+    cwQueue = lines.concat(inputs || []);
+    cwNeeded = false;
+    // register ONCE: Python caches imported modules, so a new registration per run would be ignored
+    if (!cwRegistered) {
+      pyodide.registerJsModule("cw", {
+        next: () => {
+          if (cwQueue.length) return cwQueue.shift();
+          cwNeeded = true;
+          return undefined;
+        },
+      });
+      cwRegistered = true;
+    }
+    pyodide.setStdin({ stdin: () => (cwQueue.length ? cwQueue.shift() : undefined) });
     const dec = (stream) => {
       const d = new TextDecoder();
       return { write: (buf) => { send({ type: stream, text: d.decode(buf, { stream: true }) }); return buf.length; } };
@@ -149,7 +156,7 @@ self.onmessage = async (e) => {
       await pyodide.runPythonAsync(code, { globals });
       await pyodide.runPythonAsync("import sys; sys.stdout.flush(); sys.stderr.flush()", { globals });
     } catch (err) {
-      if (needed) {
+      if (cwNeeded || /_CWNeedInput/.test(String(err && err.message))) {
         send({ type: "needInput" });
         return;
       }
