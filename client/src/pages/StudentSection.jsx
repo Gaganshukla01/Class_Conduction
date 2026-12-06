@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useContext, useMemo } from "react";
-import { useNavigate } from "react-router-dom";
+import React, { useState, useEffect, useContext, useMemo, useRef } from "react";
+import { classStartDate, formatClassTime } from "../utils/classTime";
+import { useNavigate, useLocation } from "react-router-dom";
 import {
   User,
   BookOpen,
@@ -78,6 +79,15 @@ export default function StudentDashboard() {
     const t = new URLSearchParams(window.location.search).get("tab");
     return VALID_TABS.includes(t) ? t : "notes";
   });
+  // The navbar ("Chat Area", "Dashboard") navigates to /studentdash?tab=... while this page is already open
+  const routerLocation = useLocation();
+  const firstNav = useRef(true);
+  useEffect(() => {
+    const t = new URLSearchParams(routerLocation.search).get("tab");
+    if (VALID_TABS.includes(t)) setActiveTab(t);
+    else if (!firstNav.current) setActiveTab("notes");
+    firstNav.current = false;
+  }, [routerLocation.key]); // eslint-disable-line
   const [showClassInfo, setShowClassInfo] = useState(false);
   const [selectedClass, setSelectedClass] = useState(null);
   const [classesData, setClassesData] = useState([]);
@@ -183,17 +193,17 @@ export default function StudentDashboard() {
 
     // Filter classes for today
     const todayClasses = schedules.filter(
-      (cls) => new Date(cls.classDate).toDateString() === today
+      (cls) => classStartDate(cls).toDateString() === today
     );
 
     // Filter upcoming classes (future dates)
     const upcomingClasses = schedules
-      .filter((cls) => new Date(cls.classDate) > now)
+      .filter((cls) => classStartDate(cls) > now)
       .sort((a, b) => new Date(a.classDate) - new Date(b.classDate));
 
     // Find live class (check if current time is within class time)
     const liveClass = todayClasses.find((cls) => {
-      const classDate = new Date(cls.classDate);
+      const classDate = classStartDate(cls); // the real start (class times are stored in institute time)
 
       // Handle different time formats
       let classTime = cls.classTime;
@@ -217,7 +227,6 @@ export default function StudentDashboard() {
 
       // Create class start time
       const classStart = new Date(classDate);
-      classStart.setHours(parseInt(hours), parseInt(minutes), 0, 0);
 
       // Create class end time (adding duration)
       const classEnd = new Date(classStart);
@@ -229,7 +238,7 @@ export default function StudentDashboard() {
 
     // Get remaining classes for today that haven't started yet
     const remainingTodayClasses = todayClasses.filter((cls) => {
-      const classDate = new Date(cls.classDate);
+      const classDate = classStartDate(cls); // the real start (class times are stored in institute time)
       let classTime = cls.classTime;
       let hours, minutes;
 
@@ -248,7 +257,6 @@ export default function StudentDashboard() {
       }
 
       const classStart = new Date(classDate);
-      classStart.setHours(parseInt(hours), parseInt(minutes), 0, 0);
       return classStart > now;
     });
 
@@ -296,7 +304,7 @@ export default function StudentDashboard() {
       status: status,
       className: cls.className || cls.subject || "Class",
       classStartAt: (() => {
-        const classDateTime = new Date(cls.classDate);
+        const classDateTime = classStartDate(cls);
         let classTime = cls.classTime;
         let hours, minutes;
 
@@ -315,11 +323,10 @@ export default function StudentDashboard() {
           }
         }
 
-        classDateTime.setHours(parseInt(hours), parseInt(minutes), 0, 0);
         return classDateTime.toISOString();
       })(),
       classEndAt: (() => {
-        const classDateTime = new Date(cls.classDate);
+        const classDateTime = classStartDate(cls);
         let classTime = cls.classTime;
         let hours, minutes;
 
@@ -338,7 +345,6 @@ export default function StudentDashboard() {
           }
         }
 
-        classDateTime.setHours(parseInt(hours), parseInt(minutes), 0, 0);
         classDateTime.setHours(
           classDateTime.getHours() + parseInt(cls.classDuration || 1)
         );
@@ -822,16 +828,7 @@ export default function StudentDashboard() {
                           <span
                             className={`px-3 py-1 rounded-full text-xs font-medium ${(() => {
                               const now = new Date();
-                              const classDate = new Date(classInfo.classDate);
-                              const [hours, minutes] =
-                                classInfo.classTime.split(":");
-                              const classStartTime = new Date(classDate);
-                              classStartTime.setHours(
-                                parseInt(hours),
-                                parseInt(minutes),
-                                0,
-                                0
-                              );
+                              const classStartTime = classStartDate(classInfo);
 
                               const classEndTime = new Date(classStartTime);
                               classEndTime.setHours(
@@ -853,16 +850,7 @@ export default function StudentDashboard() {
                           >
                             {(() => {
                               const now = new Date();
-                              const classDate = new Date(classInfo.classDate);
-                              const [hours, minutes] =
-                                classInfo.classTime.split(":");
-                              const classStartTime = new Date(classDate);
-                              classStartTime.setHours(
-                                parseInt(hours),
-                                parseInt(minutes),
-                                0,
-                                0
-                              );
+                              const classStartTime = classStartDate(classInfo);
 
                               const classEndTime = new Date(classStartTime);
                               classEndTime.setHours(
@@ -891,14 +879,12 @@ export default function StudentDashboard() {
                           </div>
                           <div className="flex items-center space-x-2">
                             <Clock size={16} className="text-gray-400" />
-                            <span>{classInfo.classTime}</span>
+                            <span>{formatClassTime(classInfo)}</span>
                           </div>
                           <div className="flex items-center space-x-2">
                             <Calendar size={16} className="text-gray-400" />
                             <span>
-                              {new Date(
-                                classInfo.classDate
-                              ).toLocaleDateString()}
+                              {classStartDate(classInfo).toLocaleDateString()}
                             </span>
                           </div>
                           <div className="flex items-center space-x-2">
@@ -917,16 +903,7 @@ export default function StudentDashboard() {
                         {/* Join Class Button */}
                         {(() => {
                           const now = new Date();
-                          const classDate = new Date(classInfo.classDate);
-                          const [hours, minutes] =
-                            classInfo.classTime.split(":");
-                          const classStartTime = new Date(classDate);
-                          classStartTime.setHours(
-                            parseInt(hours),
-                            parseInt(minutes),
-                            0,
-                            0
-                          );
+                          const classStartTime = classStartDate(classInfo);
 
                           const classEndTime = new Date(classStartTime);
                           classEndTime.setHours(
@@ -1008,16 +985,7 @@ export default function StudentDashboard() {
                         <span>Class ID: {classInfo._id.slice(-8)}</span>
                         {(() => {
                           const now = new Date();
-                          const classDate = new Date(classInfo.classDate);
-                          const [hours, minutes] =
-                            classInfo.classTime.split(":");
-                          const classStartTime = new Date(classDate);
-                          classStartTime.setHours(
-                            parseInt(hours),
-                            parseInt(minutes),
-                            0,
-                            0
-                          );
+                          const classStartTime = classStartDate(classInfo);
 
                           const classEndTime = new Date(classStartTime);
                           classEndTime.setHours(
@@ -1074,15 +1042,13 @@ export default function StudentDashboard() {
                           <div className="flex justify-between">
                             <span className="text-gray-400">Date:</span>
                             <span className="text-white">
-                              {new Date(
-                                selectedClass.classDate
-                              ).toLocaleDateString()}
+                              {classStartDate(selectedClass).toLocaleDateString()}
                             </span>
                           </div>
                           <div className="flex justify-between">
                             <span className="text-gray-400">Time:</span>
                             <span className="text-white">
-                              {selectedClass.classTime}
+                              {formatClassTime(selectedClass)}
                             </span>
                           </div>
                           <div className="flex justify-between">
@@ -1161,16 +1127,7 @@ export default function StudentDashboard() {
                       <span
                         className={`px-4 py-2 rounded-full text-sm font-medium ${(() => {
                           const now = new Date();
-                          const classDate = new Date(selectedClass.classDate);
-                          const [hours, minutes] =
-                            selectedClass.classTime.split(":");
-                          const classStartTime = new Date(classDate);
-                          classStartTime.setHours(
-                            parseInt(hours),
-                            parseInt(minutes),
-                            0,
-                            0
-                          );
+                          const classStartTime = classStartDate(selectedClass);
 
                           const classEndTime = new Date(classStartTime);
                           classEndTime.setHours(
@@ -1190,16 +1147,7 @@ export default function StudentDashboard() {
                         Status:{" "}
                         {(() => {
                           const now = new Date();
-                          const classDate = new Date(selectedClass.classDate);
-                          const [hours, minutes] =
-                            selectedClass.classTime.split(":");
-                          const classStartTime = new Date(classDate);
-                          classStartTime.setHours(
-                            parseInt(hours),
-                            parseInt(minutes),
-                            0,
-                            0
-                          );
+                          const classStartTime = classStartDate(selectedClass);
 
                           const classEndTime = new Date(classStartTime);
                           classEndTime.setHours(
@@ -1227,16 +1175,7 @@ export default function StudentDashboard() {
                       </button>
                       {(() => {
                         const now = new Date();
-                        const classDate = new Date(selectedClass.classDate);
-                        const [hours, minutes] =
-                          selectedClass.classTime.split(":");
-                        const classStartTime = new Date(classDate);
-                        classStartTime.setHours(
-                          parseInt(hours),
-                          parseInt(minutes),
-                          0,
-                          0
-                        );
+                        const classStartTime = classStartDate(selectedClass);
 
                         const classEndTime = new Date(classStartTime);
                         classEndTime.setHours(

@@ -21,6 +21,9 @@ const userSchema = new mongoose.Schema({
   resetOtpSentAt: { type: Number, default: 0 },
   resetOtpAttempts: { type: Number, default: 0 },
   verifyOtpSentAt: { type: Number, default: 0 },
+  // IANA time zone (e.g. "America/New_York"). Classes are stored in institute time (IST) and shown in this zone.
+  // Accounts that already exist have no value in the database and fall back to the default.
+  timeZone: { type: String, default: "Asia/Kolkata" },
   // profile photo (Cloudinary)
   avatar: {
     url: { type: String },

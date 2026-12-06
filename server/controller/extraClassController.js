@@ -138,7 +138,13 @@ async function applySubstitution(cls, extra, instructorId) {
     originalInstructorId: cls.instructorId,
     originalDuration: cls.classDuration,
     substitutedAt: new Date(),
+    originalAttendance: cls.attendance,
+    originalAttendanceMarkedAt: cls.attendanceMarkedAt,
+    wasMissed: classStart(cls) < new Date(),
   };
+  // a missed class is being made up: attendance starts afresh for the NEW date
+  cls.attendance = "Absent";
+  cls.attendanceMarkedAt = undefined;
   cls.classDate = extra.classDate;
   cls.classTime = extra.classTime;
   cls.classLink = extra.classLink;
@@ -170,6 +176,8 @@ async function revertSubstitution(extra) {
   cls.classLink = s.originalLink;
   cls.classDuration = s.originalDuration;
   if (s.originalInstructorId) cls.instructorId = s.originalInstructorId;
+  if (s.originalAttendance) cls.attendance = s.originalAttendance;
+  cls.attendanceMarkedAt = s.originalAttendanceMarkedAt || undefined;
   cls.substitution = undefined;
   cls.reminderSentAt = undefined;
   await cls.save();
@@ -182,19 +190,22 @@ const attendanceLocked = async (extra) => {
   return Boolean(cls?.attendanceMarkedAt) && cls.substitution?.extraClassId === String(extra._id);
 };
 
-// GET /replaceable?studentIds=a,b  -> upcoming scheduled classes these students are all part of
+// GET /replaceable?studentIds=a,b  -> upcoming classes AND missed (past, not attended) classes these students are all part of
 export const replaceableClasses = async (req, res) => {
   try {
     const ids = validIds(String(req.query.studentIds || "").split(","));
     if (ids.length === 0) return res.status(200).json({ success: true, data: [] });
-    const since = new Date(Date.now() - 2 * 24 * 3600 * 1000);
+    const since = new Date(Date.now() - 120 * 24 * 3600 * 1000); // missed classes of the last 4 months
     const docs = await classSchedule
       .find({ studentsEnrolled: { $all: ids }, classDate: { $gte: since }, "substitution.extraClassId": null, ...classFilterFor(req.user) })
       .select("className classDate classTime classDuration classLink instructorId studentsEnrolled attendance attendanceMarkedAt")
-      .limit(300)
+      .limit(600)
       .lean();
     const now = new Date();
-    const upcoming = docs.filter((c) => classStart(c) >= now && !c.attendanceMarkedAt).sort((a, b) => classStart(a) - classStart(b)).slice(0, 80);
+    const coming = docs.filter((c) => classStart(c) >= now && !c.attendanceMarkedAt).sort((a, b) => classStart(a) - classStart(b)).map((c) => ({ ...c, missed: false }));
+    // missed = already time, and the student did not attend (not marked, or marked Absent)
+    const missed = docs.filter((c) => classStart(c) < now && c.attendance !== "Present").sort((a, b) => classStart(b) - classStart(a)).map((c) => ({ ...c, missed: true }));
+    const upcoming = [...coming.slice(0, 60), ...missed.slice(0, 60)];
     const users = await userModel.find({ _id: { $in: validIds(upcoming.flatMap((c) => c.studentsEnrolled)) } }).select("name").lean();
     const names = new Map(users.map((u) => [String(u._id), u.name]));
     res.status(200).json({
@@ -223,8 +234,10 @@ export const createExtraClass = async (req, res) => {
       if (!cls) return res.status(404).json({ success: false, message: "That scheduled class was not found." });
       if (cls.substitution?.extraClassId) return res.status(400).json({ success: false, message: "That class has already been replaced by a substitute class." });
       if (!teachesClass(req.user, cls)) return res.status(403).json({ success: false, message: "You can only replace classes that you teach." });
-      if (cls.attendanceMarkedAt) return res.status(400).json({ success: false, message: "Attendance is already marked for that class, so it can no longer be replaced." });
-      if (classStart(cls) < new Date()) return res.status(400).json({ success: false, message: "Only upcoming classes can be replaced." });
+      const isPast = classStart(cls) < new Date();
+      // upcoming: must not have attendance yet. Past: only a MISSED class (not attended) can be made up.
+      if (!isPast && cls.attendanceMarkedAt) return res.status(400).json({ success: false, message: "Attendance is already marked for that class, so it can no longer be replaced." });
+      if (isPast && cls.attendance === "Present") return res.status(400).json({ success: false, message: "This class was attended, so it cannot be replaced. Only missed classes can be made up." });
 
       const enrolled = (cls.studentsEnrolled || []).map(String);
       const picked = await resolveStudents(req.body.studentIds, []);

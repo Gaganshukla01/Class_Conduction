@@ -11,7 +11,21 @@ import { classStart } from "../utils/time.js";
 const METHODS = ["cash", "upi", "bank", "card", "other"];
 const valid = (id) => mongoose.Types.ObjectId.isValid(id);
 const APPROVED = { accountStatus: { $nin: ["pending", "rejected"] } };
-const CLASS_FIELDS = "className classDate classTime classDuration classRate paid paymentId paymentUpdatedAt instructorId studentsEnrolled";
+const CLASS_FIELDS = "className classDate classTime classDuration classRate paid paymentId paymentUpdatedAt instructorId studentsEnrolled attendance attendanceMarkedAt";
+
+// Fees are charged for classes the student ATTENDED. A class that has taken place is
+//   attended  -> attendance "Present"  : billable
+//   absent    -> marked, but Absent    : not billed
+//   awaiting  -> not marked yet        : not billed until the teacher marks attendance
+//   upcoming  -> has not happened yet
+const stateOf = (c, now) => {
+  if (classStart(c) > now) return "upcoming";
+  if (c.attendance === "Present") return "attended";
+  return c.attendanceMarkedAt ? "absent" : "awaiting";
+};
+const monthKey = (d) => { const x = new Date(d); return `${x.getUTCFullYear()}-${String(x.getUTCMonth() + 1).padStart(2, "0")}`; };
+const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const monthName = (key) => { const [y, m] = key.split("-"); return `${MONTH_NAMES[Number(m) - 1]} ${y}`; };
 
 // What a student owes / has paid. `classFilter` narrows a teacher to the classes they teach.
 async function ledgerFor(studentId, classFilter = {}) {
@@ -31,22 +45,41 @@ async function ledgerFor(studentId, classFilter = {}) {
         paidAt: c.paymentUpdatedAt,
         paymentId: c.paymentId || null,
         held: start <= now,
+        state: stateOf(c, now),
+        month: monthKey(c.classDate),
         start,
       };
     })
     .sort((a, b) => b.start - a.start);
 
   const sum = (list) => list.reduce((n, c) => n + c.amount, 0);
-  const pending = classes.filter((c) => c.held && !c.paid);
-  const upcoming = classes.filter((c) => !c.held && !c.paid);
+  const pending = classes.filter((c) => c.state === "attended" && !c.paid); // attended, fee not yet paid
+  const upcoming = classes.filter((c) => c.state === "upcoming" && !c.paid);
   const paid = classes.filter((c) => c.paid);
+  const awaiting = classes.filter((c) => c.state === "awaiting" && !c.paid);
+  const absent = classes.filter((c) => c.state === "absent" && !c.paid);
+
+  // month by month: what was attended, what it costs, what is paid, what is still due
+  const byMonth = new Map();
+  for (const c of classes) {
+    if (!byMonth.has(c.month)) byMonth.set(c.month, { key: c.month, label: monthName(c.month), classes: 0, attended: 0, absent: 0, awaiting: 0, upcoming: 0, dueAmount: 0, paidAmount: 0, pendingAmount: 0, pendingCount: 0 });
+    const m = byMonth.get(c.month);
+    m.classes += 1;
+    if (c.state === "attended") { m.attended += 1; m.dueAmount += c.amount; if (c.paid) m.paidAmount += c.amount; else { m.pendingAmount += c.amount; m.pendingCount += 1; } }
+    else if (c.state === "absent") m.absent += 1;
+    else if (c.state === "awaiting") m.awaiting += 1;
+    else m.upcoming += 1;
+    if (c.paid && c.state !== "attended") m.paidAmount += c.amount; // paid in advance / paid although not attended
+  }
+  const months = [...byMonth.values()].sort((a, b) => (a.key < b.key ? 1 : -1));
 
   const visible = new Set(classes.map((c) => c.classId));
   const receipts = (await Payment.find({ studentId: String(studentId) }).sort({ createdAt: -1 }).limit(200).lean()).filter(
     (p) => Object.keys(classFilter).length === 0 || p.items.some((i) => visible.has(i.classId))
   );
   return {
-    totals: { pendingAmount: sum(pending), pendingCount: pending.length, upcomingAmount: sum(upcoming), upcomingCount: upcoming.length, paidAmount: sum(paid), paidCount: paid.length },
+    totals: { pendingAmount: sum(pending), pendingCount: pending.length, upcomingAmount: sum(upcoming), upcomingCount: upcoming.length, paidAmount: sum(paid), paidCount: paid.length, awaitingCount: awaiting.length, absentCount: absent.length },
+    months,
     classes,
     receipts,
   };
@@ -66,13 +99,14 @@ export const summary = async (req, res) => {
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
     const rows = new Map();
     const row = (sid) => {
-      if (!rows.has(sid)) rows.set(sid, { studentId: sid, pendingAmount: 0, pendingCount: 0, upcomingAmount: 0, upcomingCount: 0, paidAmount: 0, paidCount: 0, lastPaidAt: null });
+      if (!rows.has(sid)) rows.set(sid, { studentId: sid, pendingAmount: 0, pendingCount: 0, upcomingAmount: 0, upcomingCount: 0, paidAmount: 0, paidCount: 0, awaitingCount: 0, lastPaidAt: null, months: {} });
       return rows.get(sid);
     };
     let collectedThisMonth = 0;
     for (const c of docs) {
       const amount = Number(c.classRate) || 0;
-      const held = classStart(c) <= now;
+      const state = stateOf(c, now);
+      const mk = monthKey(c.classDate);
       for (const sid of c.studentsEnrolled || []) {
         if (!inScope(scope, sid)) continue;
         const r = row(String(sid));
@@ -80,19 +114,27 @@ export const summary = async (req, res) => {
           r.paidAmount += amount; r.paidCount += 1;
           if (c.paymentUpdatedAt && (!r.lastPaidAt || c.paymentUpdatedAt > r.lastPaidAt)) r.lastPaidAt = c.paymentUpdatedAt;
           if (c.paymentUpdatedAt && new Date(c.paymentUpdatedAt) >= monthStart) collectedThisMonth += amount;
-        } else if (held) { r.pendingAmount += amount; r.pendingCount += 1; }
-        else { r.upcomingAmount += amount; r.upcomingCount += 1; }
+        } else if (state === "attended") {
+          r.pendingAmount += amount; r.pendingCount += 1;
+          r.months[mk] = (r.months[mk] || 0) + amount; // what is still due, month by month
+        } else if (state === "upcoming") { r.upcomingAmount += amount; r.upcomingCount += 1; }
+        else if (state === "awaiting") r.awaitingCount += 1;
+        // an absent class is not billed
       }
     }
     const ids = [...rows.keys()].filter(valid);
     const users = await userModel.find({ _id: { $in: ids }, userType: "student", ...APPROVED }).select("name email avatar").lean();
     const students = users
-      .map((u) => ({ ...rows.get(String(u._id)), name: u.name, email: u.email, avatar: avatarOf(u) }))
+      .map((u) => {
+        const r = rows.get(String(u._id));
+        const dueMonths = Object.entries(r.months).sort((a, b) => (a[0] < b[0] ? 1 : -1)).map(([key, amount]) => ({ key, label: monthName(key), amount }));
+        return { ...r, dueMonths, months: undefined, name: u.name, email: u.email, avatar: avatarOf(u) };
+      })
       .sort((a, b) => b.pendingAmount - a.pendingAmount || a.name.localeCompare(b.name));
 
     const totals = students.reduce(
-      (t, s) => ({ pendingAmount: t.pendingAmount + s.pendingAmount, pendingCount: t.pendingCount + s.pendingCount, upcomingAmount: t.upcomingAmount + s.upcomingAmount, paidAmount: t.paidAmount + s.paidAmount, paidCount: t.paidCount + s.paidCount, studentsWithDues: t.studentsWithDues + (s.pendingAmount > 0 ? 1 : 0) }),
-      { pendingAmount: 0, pendingCount: 0, upcomingAmount: 0, paidAmount: 0, paidCount: 0, studentsWithDues: 0 }
+      (t, s) => ({ awaitingCount: t.awaitingCount + s.awaitingCount, pendingAmount: t.pendingAmount + s.pendingAmount, pendingCount: t.pendingCount + s.pendingCount, upcomingAmount: t.upcomingAmount + s.upcomingAmount, paidAmount: t.paidAmount + s.paidAmount, paidCount: t.paidCount + s.paidCount, studentsWithDues: t.studentsWithDues + (s.pendingAmount > 0 ? 1 : 0) }),
+      { awaitingCount: 0, pendingAmount: 0, pendingCount: 0, upcomingAmount: 0, paidAmount: 0, paidCount: 0, studentsWithDues: 0 }
     );
     res.status(200).json({ success: true, data: { totals: { ...totals, collectedThisMonth }, students } });
   } catch (error) {
@@ -147,6 +189,9 @@ export const recordPayment = async (req, res) => {
     if (docs.length !== classIds.length) return res.status(404).json({ success: false, message: "Some of the selected classes were not found." });
     for (const c of docs) {
       if (!(c.studentsEnrolled || []).map(String).includes(String(studentId))) return res.status(400).json({ success: false, message: `${student.name} is not enrolled in “${c.className}”.` });
+      // fees are for classes that were attended; paying ahead for an upcoming class is still allowed
+      const st = stateOf(c, new Date());
+      if (st === "absent" || st === "awaiting") return res.status(400).json({ success: false, message: `“${c.className}” on ${new Date(c.classDate).toISOString().slice(0, 10)} is not billable: ${st === "absent" ? "the student was absent" : "attendance is not marked yet"}.` });
       if (c.paid) return res.status(409).json({ success: false, message: `“${c.className}” on ${new Date(c.classDate).toISOString().slice(0, 10)} is already paid.` });
       if (!teachesClass(req.user, c)) return res.status(403).json({ success: false, message: "You can only record payments for classes you teach." });
     }

@@ -1,4 +1,5 @@
 import bcrypt from "bcryptjs";
+import { cleanTimeZone } from "../utils/time.js";
 import { jwtTokenGenrate } from "../config/jwtToken.js";
 import userModel from "../model/userModel.js";
 import transporter from "../config/nodeMailer.js";
@@ -42,6 +43,7 @@ export const register = async (req, res) => {
       name: String(name).trim(),
       email,
       password: hashedPassword,
+      timeZone: cleanTimeZone(req.body.timeZone),
       requestedRole,
       ...(firstEver ? { userType: "admin", accountStatus: "approved", approvedAt: new Date() } : { userType: "student", accountStatus: "pending" }),
     });
@@ -84,6 +86,7 @@ export const googleAuth = async (req, res) => {
       email,
       password: hashedPassword,
       isAccountVerified: true, // Google already verified the address
+      timeZone: cleanTimeZone(req.body.timeZone),
       requestedRole,
       ...(firstEver ? { userType: "admin", accountStatus: "approved", approvedAt: new Date() } : { userType: "student", accountStatus: "pending" }),
     });

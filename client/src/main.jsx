@@ -6,6 +6,9 @@ import { AppContextProvider } from "./context/Context.jsx";
 import { ToastContainer } from "react-toastify";
 import Navbar from "./components/Navbar.jsx";
 import "./index.css"
+import { installTimeZonePatch } from "./utils/tz";
+
+installTimeZonePatch(); // dates are shown in the logged-in person's time zone
 
 createRoot(document.getElementById("root")).render(
   <BrowserRouter>

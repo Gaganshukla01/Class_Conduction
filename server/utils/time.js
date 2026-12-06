@@ -62,3 +62,20 @@ export const formatPlainDate = (date) => {
 };
 
 export const escapeRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// ---- user time zones (IANA names such as "Asia/Kolkata", "America/New_York") ----
+export const DEFAULT_TZ = process.env.APP_TZ_NAME || "Asia/Kolkata";
+export const isValidTimeZone = (tz) => {
+  if (!tz || typeof tz !== "string" || tz.length > 64) return false;
+  try { new Intl.DateTimeFormat("en", { timeZone: tz }); return true; } catch { return false; }
+};
+export const cleanTimeZone = (tz) => (isValidTimeZone(String(tz || "").trim()) ? String(tz).trim() : DEFAULT_TZ);
+
+// "Fri, 12 Dec 2026 - 07:30 AM EST": the class (stored in institute time) shown in somebody else's time zone
+export const formatDateTimeIn = (cls, tz) => {
+  const zone = cleanTimeZone(tz);
+  const d = classStart(cls);
+  const date = new Intl.DateTimeFormat("en-GB", { timeZone: zone, weekday: "short", day: "numeric", month: "short", year: "numeric" }).format(d);
+  const time = new Intl.DateTimeFormat("en-US", { timeZone: zone, hour: "2-digit", minute: "2-digit", hour12: true, timeZoneName: "short" }).format(d);
+  return `${date} · ${time}`;
+};

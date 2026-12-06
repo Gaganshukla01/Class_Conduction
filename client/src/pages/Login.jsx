@@ -1,4 +1,6 @@
 import { useContext, useRef, useState } from "react";
+import TimeZonePicker from "../components/TimeZonePicker";
+import { browserTimeZone } from "../utils/tz";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import axios from "axios";
 import { toast } from "react-toastify";
@@ -24,6 +26,7 @@ export default function Login() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [requestedRole, setRequestedRole] = useState("student");
+  const [timeZone, setTimeZone] = useState(() => browserTimeZone()); // asked at sign-up: class times are shown in it
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
@@ -52,6 +55,7 @@ export default function Login() {
         email: result.user.email,
         Validuser: result.user.emailVerified,
         requestedRole: signup ? requestedRole : undefined,
+        timeZone: signup ? timeZone : undefined,
       });
       if (data.sucess) {
         toast.success(data.accountStatus === "pending" ? "Account created. An admin will review it - we will e-mail you." : data.message);
@@ -74,7 +78,7 @@ export default function Login() {
     setIsLoading(true);
     try {
       axios.defaults.withCredentials = true;
-      const { data } = await axios.post(backend_url + (signup ? "/api/auth/register" : "/api/auth/login"), signup ? { name: name.trim(), email, password, requestedRole } : { email, password });
+      const { data } = await axios.post(backend_url + (signup ? "/api/auth/register" : "/api/auth/login"), signup ? { name: name.trim(), email, password, requestedRole, timeZone } : { email, password });
       if (data.sucess) {
         toast.success(signup ? "Account created! An admin will review it - we will e-mail you once it is approved." : data.accountStatus === "pending" ? "Your account is still in review" : "Welcome back!");
         await enter();
@@ -128,6 +132,13 @@ export default function Login() {
               </div>
               <p className="text-xs text-gray-400 mt-2">An admin checks this choice and can change it when approving your account.</p>
             </fieldset>
+          )}
+
+          {signup && (
+            <div>
+              <label htmlFor="signup-tz" className="block text-sm text-gray-200 font-medium mb-2">Your time zone</label>
+              <TimeZonePicker id="signup-tz" value={timeZone} onChange={setTimeZone} />
+            </div>
           )}
 
           {!signup && (

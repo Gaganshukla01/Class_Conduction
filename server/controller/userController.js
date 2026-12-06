@@ -5,7 +5,8 @@ import { avatarOf, destroyAsset, validateUploadedFile, ROOT_FOLDER } from "../se
 import { ROLES, SIGNUP_ROLES, accountStatusOf, isStaffRole } from "../config/roles.js";
 import { studentScope, classFilterFor } from "../services/scope.js";
 import { notifyAccountDecision } from "../services/notificationService.js";
-import { classStart } from "../utils/time.js";
+import { classStart, isValidTimeZone, cleanTimeZone } from "../utils/time.js";
+import { deleteBlocker, deleteUserAndData } from "../services/userCleanup.js";
 
 // Works for pending / rejected accounts too: the front end needs it to show the "in review" screen.
 export const userData = async (req, res) => {
@@ -29,6 +30,7 @@ export const userData = async (req, res) => {
         requestedRole: user.requestedRole || "student",
         rejectedReason: user.rejectedReason || "",
         avatarUrl: avatarOf(user, 200),
+        timeZone: cleanTimeZone(user.timeZone),
       },
     });
   } catch (error) {
@@ -90,6 +92,48 @@ export const getAllUsers = async (req, res) => {
   } catch (error) {
     console.error("Error fetching users:", error);
     res.status(500).json({ success: false, message: "Failed to fetch users", error: error.message });
+  }
+};
+
+// ---------------------------------------------------------------------------
+// Time zone: everybody sets their own; an admin can set anybody's
+// ---------------------------------------------------------------------------
+export const setMyTimeZone = async (req, res) => {
+  const tz = String(req.body.timeZone || "").trim();
+  if (!isValidTimeZone(tz)) return res.status(400).json({ success: false, message: "Choose a valid time zone." });
+  await userModel.updateOne({ _id: req.userId }, { $set: { timeZone: tz } });
+  res.status(200).json({ success: true, message: "Time zone updated.", timeZone: tz });
+};
+
+export const setUserTimeZone = async (req, res) => {
+  const tz = String(req.body.timeZone || "").trim();
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) return res.status(400).json({ success: false, message: "Invalid user." });
+  if (!isValidTimeZone(tz)) return res.status(400).json({ success: false, message: "Choose a valid time zone." });
+  const r = await userModel.updateOne({ _id: req.params.id }, { $set: { timeZone: tz } });
+  if (!r.matchedCount) return res.status(404).json({ success: false, message: "User not found." });
+  res.status(200).json({ success: true, message: "Time zone updated.", timeZone: tz });
+};
+
+// ---------------------------------------------------------------------------
+// Delete an account and ALL of its data (admin only)
+// ---------------------------------------------------------------------------
+export const deleteUser = async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) return res.status(400).json({ success: false, message: "Invalid user." });
+    const target = await userModel.findById(id);
+    if (!target) return res.status(404).json({ success: false, message: "User not found." });
+    // the admin must type the e-mail of the account (a mis-click cannot delete someone)
+    if (String(req.body?.confirmEmail || "").trim().toLowerCase() !== String(target.email).toLowerCase()) {
+      return res.status(400).json({ success: false, message: "Type the account's e-mail address to confirm the deletion." });
+    }
+    const blocked = await deleteBlocker(target, req.userId);
+    if (blocked) return res.status(400).json({ success: false, message: blocked });
+    const report = await deleteUserAndData(target);
+    res.status(200).json({ success: true, message: `${target.name}'s account and all of its data were deleted.`, report });
+  } catch (error) {
+    console.error("deleteUser:", error);
+    res.status(500).json({ success: false, message: "Could not delete the account." });
   }
 };
 
@@ -195,7 +239,7 @@ export const myStudents = async (req, res) => {
         if (start <= now) {
           st.held += 1;
           if (c.attendance === "Present") st.present += 1;
-          if (!c.paid) { st.pendingAmount += Number(c.classRate) || 0; st.pendingCount += 1; }
+          if (!c.paid && c.attendance === "Present") { st.pendingAmount += Number(c.classRate) || 0; st.pendingCount += 1; }
         } else {
           st.upcoming += 1;
           if (!st.next || start < st.next.start) st.next = { start, className: c.className };
