@@ -155,7 +155,7 @@ function MeetToggle({ configured, on, setOn, guests, setGuests, note }) {
 }
 
 function CreateForm({ backend_url, students, admins, batches, classNames, meId, onClose, onSaved, initialType = "extra", isTeacher = false }) {
-  const [f, setF] = useState({ type: initialType, title: "", topic: "", date: today(), time: "17:00", duration: "1", classLink: "", instructorId: meId || "", substituteFor: "", note: "" });
+  const [f, setF] = useState({ type: initialType, title: "", topic: "", date: today(), time: "17:00", duration: "1", classLink: "", instructorId: meId || "", substituteFor: "", note: "", classRate: "" });
   const [picked, setPicked] = useState(new Set());
   const [busy, setBusy] = useState(false);
   const [sessions, setSessions] = useState(null); // scheduled classes the picked students share
@@ -229,7 +229,16 @@ function CreateForm({ backend_url, students, admins, batches, classNames, meId, 
               : (
                 <select className={field} value={sessionId} onChange={(e) => chooseSession(e.target.value)}>
                   <option value="" className="text-black">Select the class that will be replaced…</option>
-                  {sessions.map((c) => <option key={c._id} value={c._id} className="text-black">{c.missed ? "⚠ MISSED · " : ""}{c.className} · {fmt(c)} · {c.students.map((s) => s.name).join(", ")}</option>)}
+                  {sessions.some((c) => c.missed) && (
+                    <optgroup label="⚠ Missed classes (make up)" className="text-black">
+                      {sessions.filter((c) => c.missed).map((c) => <option key={c._id} value={c._id} className="text-black">⚠ MISSED · {c.className} · {fmt(c)} · {c.students.map((s) => s.name).join(", ")}</option>)}
+                    </optgroup>
+                  )}
+                  {sessions.some((c) => !c.missed) && (
+                    <optgroup label="Upcoming classes" className="text-black">
+                      {sessions.filter((c) => !c.missed).map((c) => <option key={c._id} value={c._id} className="text-black">{c.className} · {fmt(c)} · {c.students.map((s) => s.name).join(", ")}</option>)}
+                    </optgroup>
+                  )}
                 </select>
               )}
           </div>
@@ -253,6 +262,13 @@ function CreateForm({ backend_url, students, admins, batches, classNames, meId, 
           <div><label className={label}>{sub ? "New time" : "Time"}</label><input type="time" className={field} value={f.time} onChange={set("time")} /></div>
           <div><label className={label}>Hours</label><input type="number" min="0.5" max="12" step="0.5" className={field} value={f.duration} onChange={set("duration")} /></div>
         </div>
+        {!sub && (
+          <div className="md:col-span-2">
+            <label className={label}>Fee per student (₹)</label>
+            <input type="number" min="0" step="1" inputMode="numeric" className={field} value={f.classRate} onChange={set("classRate")} placeholder="Leave empty = the student's regular class fee for this course" />
+            <p className="text-xs text-gray-400 mt-1">Billed in Payments once the student is marked <strong>Present</strong>. Enter 0 for a free class.</p>
+          </div>
+        )}
         <MeetToggle configured={meetConfigured} on={meetOn} setOn={setMeetOn} guests={guests} setGuests={setGuests}
           note={sub ? "Creates a NEW Meet link for the replaced class; the selected students (and everyone in that class) are added as guests." : undefined} />
         {!(meetOn && meetConfigured) && <div className="md:col-span-2"><label className={label}>{sub ? "New join link (Meet / Zoom / Teams)" : "Join link (Meet / Zoom / Teams)"}</label><input className={field} value={f.classLink} onChange={set("classLink")} placeholder="https://meet.google.com/…" /></div>}

@@ -13,6 +13,7 @@ export async function nextReceiptNo(date = new Date()) {
 const itemSchema = new mongoose.Schema(
   {
     classId: { type: String, required: true },
+    kind: { type: String, enum: ["class", "extra"], default: "class" }, // "extra" = an extra class
     className: String,
     classDate: Date,
     classTime: String,

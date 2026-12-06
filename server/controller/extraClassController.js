@@ -53,8 +53,17 @@ const readFields = (body, allowNoLink = false) => {
     classLink: link,
     substituteFor: String(body.substituteFor || "").trim().slice(0, 120),
     note: String(body.note || "").trim().slice(0, 1000),
+    classRate: readRate(body.classRate),
   };
 };
+
+// fee per student: empty = use the student's regular rate for the course
+function readRate(v) {
+  if (v === undefined || v === null || String(v).trim() === "") return undefined;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0 || n > 1000000) throw new Error("The fee must be a number (0 or more).");
+  return Math.round(n);
+}
 
 const wantsMeet = (b) => b.autoMeet === true || b.autoMeet === "true";
 const splitEmails = (v) => (Array.isArray(v) ? v : String(v || "").split(/[,\s;]+/)).map((e) => String(e).trim()).filter(Boolean);
@@ -205,7 +214,8 @@ export const replaceableClasses = async (req, res) => {
     const coming = docs.filter((c) => classStart(c) >= now && !c.attendanceMarkedAt).sort((a, b) => classStart(a) - classStart(b)).map((c) => ({ ...c, missed: false }));
     // missed = already time, and the student did not attend (not marked, or marked Absent)
     const missed = docs.filter((c) => classStart(c) < now && c.attendance !== "Present").sort((a, b) => classStart(b) - classStart(a)).map((c) => ({ ...c, missed: true }));
-    const upcoming = [...coming.slice(0, 60), ...missed.slice(0, 60)];
+    // missed classes FIRST (most recent first), then upcoming - otherwise a long series pushes them out of sight
+    const upcoming = [...missed.slice(0, 40), ...coming.slice(0, 60)];
     const users = await userModel.find({ _id: { $in: validIds(upcoming.flatMap((c) => c.studentsEnrolled)) } }).select("name").lean();
     const names = new Map(users.map((u) => [String(u._id), u.name]));
     res.status(200).json({

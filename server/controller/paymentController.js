@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import classSchedule from "../model/classesScheduleDetails.js";
+import ExtraClass from "../model/extraClassModel.js";
 import userModel from "../model/userModel.js";
 import { Payment, nextReceiptNo } from "../model/paymentModel.js";
 import { notifyPaymentReceipt, notifyPaymentVoided } from "../services/notificationService.js";
@@ -25,17 +26,54 @@ const stateOf = (c, now) => {
 };
 const monthKey = (d) => { const x = new Date(d); return `${x.getUTCFullYear()}-${String(x.getUTCMonth() + 1).padStart(2, "0")}`; };
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+// ---- EXTRA classes are billed too (per student, by their own attendance) ----
+const EXTRA_FIELDS = "title classDate classTime classDuration classRate studentsEnrolled attendance attendanceMarkedAt instructorId createdBy status type paidBy";
+const extraState = (e, sid, now) => {
+  if (classStart(e) > now) return "upcoming";
+  const a = (e.attendance || []).find((x) => String(x.studentId) === String(sid));
+  if (a?.status === "Present") return "attended";
+  return a ? "absent" : "awaiting";
+};
+const extraFilterFor = (user) => (user && user.userType === "teacher" ? { $or: [{ instructorId: String(user._id) }, { createdBy: String(user._id) }] } : {});
+const loadExtras = (filter) => ExtraClass.find({ type: "extra", status: { $ne: "cancelled" }, ...filter }).select(EXTRA_FIELDS).lean();
+// latest regular rate of a course for a student: the fallback fee of an extra class without its own fee
+function rateBook(scheduleDocs) {
+  const book = new Map(); // `${sid}|${className}` -> { rate, at }
+  for (const c of scheduleDocs) {
+    for (const sid of c.studentsEnrolled || []) {
+      const k = `${sid}|${String(c.className).trim().toLowerCase()}`;
+      const at = new Date(c.classDate).getTime();
+      if (!book.has(k) || book.get(k).at < at) book.set(k, { rate: Number(c.classRate) || 0, at });
+    }
+  }
+  return (sid, title, own) => (Number.isFinite(own) && own >= 0 ? own : book.get(`${sid}|${String(title).trim().toLowerCase()}`)?.rate || 0);
+}
+const extraPaid = (e, sid) => (e.paidBy || []).find((p) => String(p.studentId) === String(sid));
+
 const monthName = (key) => { const [y, m] = key.split("-"); return `${MONTH_NAMES[Number(m) - 1]} ${y}`; };
 
 // What a student owes / has paid. `classFilter` narrows a teacher to the classes they teach.
-async function ledgerFor(studentId, classFilter = {}) {
+async function ledgerFor(studentId, classFilter = {}, user = null) {
   const docs = await classSchedule.find({ studentsEnrolled: String(studentId), ...classFilter }).select(CLASS_FIELDS).lean();
+  const rateOf = rateBook(docs);
+  const extras = await loadExtras({ studentsEnrolled: String(studentId), ...extraFilterFor(user) });
   const now = new Date();
+  const extraRows = extras.map((e) => {
+    const p = extraPaid(e, studentId);
+    const start = classStart(e);
+    return {
+      classId: String(e._id), kind: "extra", className: e.title, classDate: e.classDate, classTime: e.classTime, duration: e.classDuration,
+      amount: rateOf(String(studentId), e.title, e.classRate), paid: Boolean(p), paidAt: p?.paidAt, paymentId: p?.paymentId || null,
+      held: start <= now, state: extraState(e, studentId, now), month: monthKey(e.classDate), start,
+    };
+  });
   const classes = docs
     .map((c) => {
       const start = classStart(c);
       return {
         classId: String(c._id),
+        kind: "class",
         className: c.className,
         classDate: c.classDate,
         classTime: c.classTime,
@@ -50,6 +88,7 @@ async function ledgerFor(studentId, classFilter = {}) {
         start,
       };
     })
+    .concat(extraRows)
     .sort((a, b) => b.start - a.start);
 
   const sum = (list) => list.reduce((n, c) => n + c.amount, 0);
@@ -71,7 +110,8 @@ async function ledgerFor(studentId, classFilter = {}) {
     else m.upcoming += 1;
     if (c.paid && c.state !== "attended") m.paidAmount += c.amount; // paid in advance / paid although not attended
   }
-  const months = [...byMonth.values()].sort((a, b) => (a.key < b.key ? 1 : -1));
+  // oldest first (Nov 2026, Dec 2026, Jan 2027 ...); months that are still entirely in the future are left out
+  const months = [...byMonth.values()].filter((m) => m.classes > m.upcoming || m.paidAmount > 0).sort((a, b) => (a.key < b.key ? -1 : 1));
 
   const visible = new Set(classes.map((c) => c.classId));
   const receipts = (await Payment.find({ studentId: String(studentId) }).sort({ createdAt: -1 }).limit(200).lean()).filter(
@@ -122,12 +162,35 @@ export const summary = async (req, res) => {
         // an absent class is not billed
       }
     }
+    // extra classes: billed per student by their own attendance
+    const rateOf = rateBook(docs);
+    const extras = await loadExtras(extraFilterFor(req.user));
+    for (const e of extras) {
+      for (const sid of e.studentsEnrolled || []) {
+        if (!inScope(scope, sid)) continue;
+        const r = row(String(sid));
+        const amount = rateOf(String(sid), e.title, e.classRate);
+        const paidEntry = extraPaid(e, sid);
+        const state = extraState(e, sid, now);
+        if (paidEntry) {
+          r.paidAmount += amount; r.paidCount += 1;
+          if (paidEntry.paidAt && (!r.lastPaidAt || paidEntry.paidAt > r.lastPaidAt)) r.lastPaidAt = paidEntry.paidAt;
+          if (paidEntry.paidAt && new Date(paidEntry.paidAt) >= monthStart) collectedThisMonth += amount;
+        } else if (state === "attended") {
+          r.pendingAmount += amount; r.pendingCount += 1;
+          const mk = monthKey(e.classDate);
+          r.months[mk] = (r.months[mk] || 0) + amount;
+        } else if (state === "upcoming") { r.upcomingAmount += amount; r.upcomingCount += 1; }
+        else if (state === "awaiting") r.awaitingCount += 1;
+      }
+    }
+
     const ids = [...rows.keys()].filter(valid);
     const users = await userModel.find({ _id: { $in: ids }, userType: "student", ...APPROVED }).select("name email avatar").lean();
     const students = users
       .map((u) => {
         const r = rows.get(String(u._id));
-        const dueMonths = Object.entries(r.months).sort((a, b) => (a[0] < b[0] ? 1 : -1)).map(([key, amount]) => ({ key, label: monthName(key), amount }));
+        const dueMonths = Object.entries(r.months).sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([key, amount]) => ({ key, label: monthName(key), amount }));
         return { ...r, dueMonths, months: undefined, name: u.name, email: u.email, avatar: avatarOf(u) };
       })
       .sort((a, b) => b.pendingAmount - a.pendingAmount || a.name.localeCompare(b.name));
@@ -151,7 +214,7 @@ export const studentLedger = async (req, res) => {
     if (!inScope(await studentScope(req.user), studentId)) return res.status(403).json({ success: false, message: "That student is not yours." });
     const student = await userModel.findOne({ _id: studentId, userType: "student" }).select("name email avatar").lean();
     if (!student) return res.status(404).json({ success: false, message: "Student not found." });
-    const ledger = await ledgerFor(studentId, classFilterFor(req.user));
+    const ledger = await ledgerFor(studentId, classFilterFor(req.user), req.user);
     res.status(200).json({ success: true, data: { student: { _id: studentId, name: student.name, email: student.email, avatar: avatarOf(student) }, ...ledger } });
   } catch (error) {
     res.status(500).json({ success: false, message: "Could not load the student's payments." });
@@ -186,7 +249,18 @@ export const recordPayment = async (req, res) => {
     if (!student) return res.status(404).json({ success: false, message: "Student not found." });
 
     const docs = await classSchedule.find({ _id: { $in: classIds } }).select(CLASS_FIELDS).lean();
-    if (docs.length !== classIds.length) return res.status(404).json({ success: false, message: "Some of the selected classes were not found." });
+    const extraDocs = await ExtraClass.find({ _id: { $in: classIds }, type: "extra" }).select(EXTRA_FIELDS).lean();
+    if (docs.length + extraDocs.length !== classIds.length) return res.status(404).json({ success: false, message: "Some of the selected classes were not found." });
+    const now = new Date();
+    for (const e of extraDocs) {
+      if (!(e.studentsEnrolled || []).map(String).includes(String(studentId))) return res.status(400).json({ success: false, message: `${student.name} is not part of the extra class “${e.title}”.` });
+      if (e.status === "cancelled") return res.status(400).json({ success: false, message: `The extra class “${e.title}” was cancelled.` });
+      const st = extraState(e, studentId, now);
+      if (st === "absent" || st === "awaiting") return res.status(400).json({ success: false, message: `Extra class “${e.title}” on ${new Date(e.classDate).toISOString().slice(0, 10)} is not billable: ${st === "absent" ? "the student was absent" : "attendance is not marked yet"}.` });
+      if (extraPaid(e, studentId)) return res.status(409).json({ success: false, message: `Extra class “${e.title}” is already paid.` });
+      if (req.user.userType === "teacher" && ![String(e.instructorId), String(e.createdBy)].includes(String(req.userId))) return res.status(403).json({ success: false, message: "You can only record payments for classes you teach." });
+    }
+    const rateOf = rateBook(extraDocs.length ? await classSchedule.find({ studentsEnrolled: String(studentId) }).select("className classDate classRate studentsEnrolled").lean() : []);
     for (const c of docs) {
       if (!(c.studentsEnrolled || []).map(String).includes(String(studentId))) return res.status(400).json({ success: false, message: `${student.name} is not enrolled in “${c.className}”.` });
       // fees are for classes that were attended; paying ahead for an upcoming class is still allowed
@@ -198,7 +272,9 @@ export const recordPayment = async (req, res) => {
 
     const items = docs
       .sort((a, b) => classStart(a) - classStart(b))
-      .map((c) => ({ classId: String(c._id), className: c.className, classDate: c.classDate, classTime: c.classTime, amount: Number(c.classRate) || 0 }));
+      .map((c) => ({ classId: String(c._id), kind: "class", className: c.className, classDate: c.classDate, classTime: c.classTime, amount: Number(c.classRate) || 0 }))
+      .concat(extraDocs.map((e) => ({ classId: String(e._id), kind: "extra", className: `${e.title} (extra class)`, classDate: e.classDate, classTime: e.classTime, amount: rateOf(String(studentId), e.title, e.classRate) })))
+      .sort((a, b) => classStart(a) - classStart(b));
     const payment = await Payment.create({
       receiptNo: await nextReceiptNo(),
       studentId: String(studentId),
@@ -212,13 +288,22 @@ export const recordPayment = async (req, res) => {
       recordedByRole: req.user.userType,
     });
 
-    const result = await classSchedule.updateMany(
-      { _id: { $in: classIds }, paid: { $ne: true } },
-      { paid: true, paymentUpdatedAt: new Date(), paymentId: String(payment._id) }
-    );
-    if (result.modifiedCount !== classIds.length) {
+    const scheduleIds = docs.map((c) => String(c._id));
+    const result = scheduleIds.length
+      ? await classSchedule.updateMany({ _id: { $in: scheduleIds }, paid: { $ne: true } }, { paid: true, paymentUpdatedAt: new Date(), paymentId: String(payment._id) })
+      : { modifiedCount: 0 };
+    let extraMarked = 0;
+    for (const e of extraDocs) {
+      const r = await ExtraClass.updateOne(
+        { _id: e._id, "paidBy.studentId": { $ne: String(studentId) } },
+        { $push: { paidBy: { studentId: String(studentId), paymentId: String(payment._id), paidAt: new Date() } } }
+      );
+      extraMarked += r.modifiedCount || 0;
+    }
+    if (result.modifiedCount !== scheduleIds.length || extraMarked !== extraDocs.length) {
       // somebody paid one of them a moment ago - undo this attempt completely
       await classSchedule.updateMany({ paymentId: String(payment._id) }, { paid: false, $unset: { paymentId: "" } });
+      await ExtraClass.updateMany({ "paidBy.paymentId": String(payment._id) }, { $pull: { paidBy: { paymentId: String(payment._id) } } });
       await Payment.deleteOne({ _id: payment._id });
       return res.status(409).json({ success: false, message: "Some of these classes were just marked paid by someone else. Please refresh and try again." });
     }
@@ -248,7 +333,9 @@ export const getReceipt = async (req, res) => {
       if (!inScope(await studentScope(req.user), payment.studentId)) return res.status(403).json({ success: false, message: "Not allowed." });
       // a teacher sees a receipt only if they recorded it or one of the classes on it is theirs
       if (req.user.userType === "teacher" && payment.recordedBy !== String(req.userId)) {
-        const mine = await classSchedule.countDocuments({ _id: { $in: payment.items.map((i) => i.classId) }, instructorId: String(req.userId) });
+        const ids = payment.items.map((i) => i.classId);
+        const mine = (await classSchedule.countDocuments({ _id: { $in: ids }, instructorId: String(req.userId) })) +
+          (await ExtraClass.countDocuments({ _id: { $in: ids }, $or: [{ instructorId: String(req.userId) }, { createdBy: String(req.userId) }] }));
         if (!mine) return res.status(403).json({ success: false, message: "Not allowed." });
       }
     } else if (payment.studentId !== String(req.userId)) {
@@ -274,6 +361,7 @@ export const voidPayment = async (req, res) => {
     payment.voidReason = String(req.body.reason || "").trim().slice(0, 300);
     await payment.save();
     await classSchedule.updateMany({ paymentId: String(payment._id) }, { paid: false, paymentUpdatedAt: new Date(), $unset: { paymentId: "" } });
+    await ExtraClass.updateMany({ "paidBy.paymentId": String(payment._id) }, { $pull: { paidBy: { paymentId: String(payment._id) } } });
     const student = await userModel.findById(payment.studentId).select("name email").lean();
     const email = await notifyPaymentVoided(payment.toObject(), { student, voidedBy: req.user });
     res.status(200).json({ success: true, message: "Receipt cancelled. The classes are unpaid again.", email, data: payment });
