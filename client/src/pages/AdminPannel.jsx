@@ -1,4 +1,6 @@
-import React, { useState, useContext, useEffect, useMemo } from "react";
+import React, { useState, useContext, useEffect, useMemo, useRef } from "react";
+import { formatClassTime } from "../utils/classTime";
+import { useLocation } from "react-router-dom";
 import {
   BookOpen,
   Users,
@@ -47,7 +49,7 @@ import StudentsDirectory from "../components/StudentsDirectory";
 import UserRoles from "../components/UserRoles";
 import { ROLE_LABEL, canApproveAccounts } from "../utils/roles";
 import { ALL_TABS, PANEL, navFor } from "../utils/staffNav";
-import DashboardHome from "../components/DasboardHomeAdmin";
+import AdminOverview from "../components/AdminOverview";
 import axios from "axios";
 import { toast } from "react-toastify";
 import ContactInquiriesAdmin from "../components/ContactResultForm";
@@ -78,6 +80,16 @@ export default function AdminDashboard() {
     const t = new URLSearchParams(window.location.search).get("tab");
     return ALL_TABS.includes(t) ? t : "dashboard";
   });
+  // The navbar ("Chat Area", "Dashboard") navigates to /admin?tab=... while this page is already open:
+  // follow the address, otherwise the tab would only be read the very first time.
+  const location = useLocation();
+  const firstNav = useRef(true);
+  useEffect(() => {
+    const t = new URLSearchParams(location.search).get("tab");
+    if (ALL_TABS.includes(t)) setActiveTab(t);
+    else if (!firstNav.current) setActiveTab("dashboard");
+    firstNav.current = false;
+  }, [location.key]); // eslint-disable-line
   // a role can never land on a tab it does not have (e.g. a teacher typing ?tab=addClass)
   const tab = allowed.includes(activeTab) ? activeTab : "dashboard";
   const chatUnread = useChatUnread(tab === "chat");
@@ -150,7 +162,7 @@ export default function AdminDashboard() {
       case "projectApprove":
         return <AdminProjectApproval />;
       default:
-        return <DashboardHome />;
+        return <AdminOverview onGo={setActiveTab} />;
     }
   };
 
@@ -463,7 +475,7 @@ function ManageClasses({ onOpenNotes }) {
                               </span>
                               <span className="flex items-center">
                                 <Clock size={14} className="mr-1" />
-                                {classItem.classTime} ({classItem.classDuration}
+                                {formatClassTime(classItem)} ({classItem.classDuration}
                                 )
                               </span>
                               <span className="flex items-center">

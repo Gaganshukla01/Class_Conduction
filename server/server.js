@@ -25,6 +25,7 @@ import { questionFolderRouter } from "./router/questionFolderRouter.js";
 import { chatRouter } from "./router/chatRouter.js";
 import { extraClassRouter } from "./router/extraClassRouter.js";
 import { paymentRouter } from "./router/paymentRouter.js";
+import { dashboardRouter } from "./router/dashboardRouter.js";
 import http from "http";
 import { initSocket } from "./services/socketHub.js";
 import { buildOrigins, isOriginAllowed } from "./config/cors.js";
@@ -95,6 +96,7 @@ app.use("/api/questions", questionRouter);
 app.use("/api/chat", chatRouter);
 app.use("/api/extra-classes", extraClassRouter);
 app.use("/api/payments", paymentRouter);
+app.use("/api/dashboard", dashboardRouter);
 
 // Unknown API route -> JSON 404 instead of an HTML page
 app.use("/api", (req, res) => {

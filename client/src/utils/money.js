@@ -1,3 +1,6 @@
+import { classStartDate } from "./classTime";
+import { getActiveTimeZone } from "./tz";
+
 // formatting helpers for the payments screens
 export const inr = (n) => `₹${Number(n || 0).toLocaleString("en-IN")}`;
 
@@ -33,3 +36,7 @@ export function groupByMonth(classes) {
   }
   return groups;
 }
+
+// when a class starts, in the logged-in person's time zone (the stored time is institute time)
+export const slotTime = (c) => classStartDate(c).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", hour12: true, timeZone: getActiveTimeZone() });
+export const slotDay = (c, opts = { weekday: "short", day: "numeric", month: "short" }) => classStartDate(c).toLocaleDateString("en-IN", { timeZone: getActiveTimeZone(), ...opts });

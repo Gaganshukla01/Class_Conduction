@@ -1,4 +1,5 @@
 import axios from "axios";
+import { setActiveTimeZone } from "../utils/tz";
 import {
   createContext,
   useCallback,
@@ -44,6 +45,7 @@ export const AppContextProvider = (props) => {
     try {
       const { data } = await axios.get(`${backend_url}/api/user/data`);
       if (data.sucess) {
+        setActiveTimeZone(data.message?.timeZone); // before the state update: the next render already uses it
         setUserData(data.message);
         return data.message;
       }
@@ -170,6 +172,7 @@ export const AppContextProvider = (props) => {
         ) {
           sessionExpiredShown.current = true;
           setIsLoggedin(false);
+          setActiveTimeZone(null);
           setUserData(false);
           toast.info("Your session expired. Please log in again.");
         }

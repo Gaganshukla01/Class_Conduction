@@ -223,19 +223,19 @@ function CreateForm({ backend_url, students, admins, batches, classNames, meId, 
           {picker}
           <div className="md:col-span-2">
             <label className={label}>Which scheduled class is being replaced?</label>
-            {picked.size === 0 ? <p className="text-sm text-gray-400 bg-white/5 border border-white/10 rounded-xl px-4 py-3">Select the student(s) above first - their upcoming scheduled classes will appear here.</p>
+            {picked.size === 0 ? <p className="text-sm text-gray-400 bg-white/5 border border-white/10 rounded-xl px-4 py-3">Select the student(s) above first - their upcoming and missed classes will appear here.</p>
               : sessions === null ? <p className="text-sm text-gray-400 px-1">Loading their scheduled classes…</p>
-              : sessions.length === 0 ? <p className="text-sm text-amber-200 bg-amber-500/10 border border-amber-400/25 rounded-xl px-4 py-3">No upcoming scheduled class found for {picked.size > 1 ? "all of these students together" : "this student"}. A class whose attendance is already marked, or that was already replaced, is not listed.</p>
+              : sessions.length === 0 ? <p className="text-sm text-amber-200 bg-amber-500/10 border border-amber-400/25 rounded-xl px-4 py-3">No upcoming or missed class found for {picked.size > 1 ? "all of these students together" : "this student"}. A class that was attended, or that was already replaced, is not listed.</p>
               : (
                 <select className={field} value={sessionId} onChange={(e) => chooseSession(e.target.value)}>
                   <option value="" className="text-black">Select the class that will be replaced…</option>
-                  {sessions.map((c) => <option key={c._id} value={c._id} className="text-black">{c.className} · {fmt(c)} · {c.students.map((s) => s.name).join(", ")}</option>)}
+                  {sessions.map((c) => <option key={c._id} value={c._id} className="text-black">{c.missed ? "⚠ MISSED · " : ""}{c.className} · {fmt(c)} · {c.students.map((s) => s.name).join(", ")}</option>)}
                 </select>
               )}
           </div>
           {session && (
             <div className="md:col-span-2 rounded-xl bg-amber-500/10 border border-amber-400/30 p-4 text-sm text-amber-50 space-y-1.5">
-              <p><strong>{session.className}</strong> is currently on <strong>{fmt(session)}</strong> ({session.classDuration}h). It will be <strong>moved to the new date, time and link below</strong>, so you mark its attendance the usual way.</p>
+              <p><strong>{session.className}</strong> {session.missed ? "was missed on" : "is currently on"} <strong>{fmt(session)}</strong> ({session.classDuration}h). It will be <strong>moved to the new date, time and link below</strong>, so you mark its attendance the usual way.{session.missed ? " This makes up the missed class." : ""}</p>
               <p className="text-amber-100/80">The students get a message in their private chat and an e-mail saying which class was replaced. You can cancel the substitute later to put the class back.</p>
               {others.length > 0 && <p className="text-rose-200">⚠ This class is shared with <strong>{others.map((s) => s.name).join(", ")}</strong> - they will be moved and notified too.</p>}
             </div>

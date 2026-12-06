@@ -1,3 +1,5 @@
+import { classInstant, getActiveTimeZone } from "./tz";
+
 // Class dates are stored as UTC-midnight of the picked day, time as "HH:mm".
 // Build the real local start/end instants from those parts.
 export const parseTimeParts = (classTime = "") => {
@@ -11,11 +13,8 @@ export const parseTimeParts = (classTime = "") => {
   return { hours, minutes };
 };
 
-export const classStartDate = (cls) => {
-  const d = new Date(cls.classDate);
-  const { hours, minutes } = parseTimeParts(cls.classTime);
-  return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), hours, minutes);
-};
+// the REAL moment the class starts (classTime is institute time, e.g. IST)
+export const classStartDate = (cls) => classInstant(cls);
 
 export const classEndDate = (cls) => {
   const hrs = parseFloat(cls.classDuration);
@@ -23,17 +22,9 @@ export const classEndDate = (cls) => {
   return new Date(classStartDate(cls).getTime() + mins * 60000);
 };
 
+// shown in the logged-in person's time zone (see utils/tz.js)
 export const formatClassDate = (cls) =>
-  classStartDate(cls).toLocaleDateString("en-IN", {
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
+  classStartDate(cls).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: getActiveTimeZone() });
 
 export const formatClassTime = (cls) =>
-  classStartDate(cls).toLocaleTimeString("en-IN", {
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: true,
-  });
+  classStartDate(cls).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", hour12: true, timeZone: getActiveTimeZone() });

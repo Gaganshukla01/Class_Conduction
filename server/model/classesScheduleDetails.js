@@ -37,6 +37,9 @@ const classScheduleSchema = new mongoose.Schema(
       originalInstructorId: { type: String },
       originalDuration: { type: String },
       substitutedAt: { type: Date },
+      originalAttendance: { type: String },
+      originalAttendanceMarkedAt: { type: Date },
+      wasMissed: { type: Boolean }, // the replaced session had already been missed (past, not attended)
     },
   },
   { timestamps: true }
