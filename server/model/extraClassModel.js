@@ -31,6 +31,12 @@ const extraClassSchema = new mongoose.Schema(
     meetEventId: { type: String }, // Google Calendar event behind an auto-generated Meet link
     guestEmails: [{ type: String }], // extra guests (besides the students) invited to the Meet
 
+    // Fee per student for an EXTRA class. Empty = the student's regular rate for the same course.
+    // (A substitute is billed through the scheduled class it replaces, never here.)
+    classRate: { type: Number, min: 0 },
+    // students who have paid for this extra class (one entry per student)
+    paidBy: { type: [new mongoose.Schema({ studentId: String, paymentId: String, paidAt: Date }, { _id: false })], default: [] },
+
     // Substitute classes REPLACE one scheduled session (a classSchedule document)
     replacesClassId: { type: String, index: true },
     original: {

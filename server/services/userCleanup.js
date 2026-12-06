@@ -78,7 +78,7 @@ export async function deleteUserAndData(target) {
     const own = await ExtraClass.find({ studentsEnrolled: id }).select("studentsEnrolled").lean();
     const alone = own.filter((c) => (c.studentsEnrolled || []).map(String).every((s) => s === id)).map((c) => c._id);
     if (alone.length) await ExtraClass.deleteMany({ _id: { $in: alone } });
-    return ExtraClass.updateMany({ studentsEnrolled: id }, { $pull: { studentsEnrolled: id, attendance: { studentId: id } } });
+    return ExtraClass.updateMany({ studentsEnrolled: id }, { $pull: { studentsEnrolled: id, attendance: { studentId: id }, paidBy: { studentId: id } } });
   }, report);
   await safe("class notes (access removed)", () => ClassNote.updateMany({ studentsEnrolled: id }, { $pull: { studentsEnrolled: id } }), report);
 

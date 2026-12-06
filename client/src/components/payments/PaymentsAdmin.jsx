@@ -133,7 +133,7 @@ function StudentPayments({ row, backend_url, canVoid, onClose, onChanged }) {
   useEffect(() => { load(); }, [load]);
 
   // only classes the student ATTENDED are billed (absent / not-yet-marked classes are not)
-  const unpaid = useMemo(() => (ledger?.classes || []).filter((c) => !c.paid && (c.state === "attended" || (withUpcoming && c.state === "upcoming")) && (month === "all" || c.month === month)), [ledger, withUpcoming, month]);
+  const unpaid = useMemo(() => [...(ledger?.classes || [])].reverse().filter((c) => !c.paid && (c.state === "attended" || (withUpcoming && c.state === "upcoming")) && (month === "all" || c.month === month)), [ledger, withUpcoming, month]);
   const monthRow = (ledger?.months || []).find((m) => m.key === month);
   const total = unpaid.filter((c) => picked.has(c.classId)).reduce((n, c) => n + c.amount, 0);
   const toggle = (id) => setPicked((p) => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n; });
@@ -231,7 +231,7 @@ function StudentPayments({ row, backend_url, canVoid, onClose, onChanged }) {
                       {g.items.map((c) => (
                         <label key={c.classId} className={`flex items-center gap-3 px-4 py-2.5 cursor-pointer hover:bg-white/5 ${picked.has(c.classId) ? "bg-cyan-500/10" : ""}`}>
                           <input type="checkbox" className="w-4 h-4 accent-cyan-400 shrink-0" checked={picked.has(c.classId)} onChange={() => toggle(c.classId)} />
-                          <span className="min-w-0 flex-1"><span className="block text-sm font-medium truncate">{c.className}</span><span className="block text-xs text-gray-400">{slotDay(c)} · {slotTime(c)}{!c.held && <span className="ml-1.5 text-indigo-300">upcoming</span>}</span></span>
+                          <span className="min-w-0 flex-1"><span className="block text-sm font-medium truncate">{c.className}{c.kind === "extra" && <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded-full bg-fuchsia-500/20 text-fuchsia-200 align-middle">Extra class</span>}</span><span className="block text-xs text-gray-400">{slotDay(c)} · {slotTime(c)}{!c.held && <span className="ml-1.5 text-indigo-300">upcoming</span>}</span></span>
                           <span className="font-semibold text-sm shrink-0">{inr(c.amount)}</span>
                         </label>
                       ))}

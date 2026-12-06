@@ -100,6 +100,29 @@ export const overview = async (req, res) => {
         }
       }
     }
+    // attended, unpaid EXTRA classes are fees to collect too
+    {
+      const pastExtras = await ExtraClass.find({ type: "extra", status: { $ne: "cancelled" }, classDate: { $gte: since, $lte: new Date(todayMs + DAY) }, ...(user.userType === "teacher" ? { $or: [{ instructorId: String(user._id) }, { createdBy: String(user._id) }] } : {}) })
+        .select("title classDate classTime classRate studentsEnrolled attendance paidBy").lean();
+      const latestRate = new Map();
+      for (const c of classes) for (const sid of c.studentsEnrolled || []) {
+        const key = `${sid}|${String(c.className).trim().toLowerCase()}`;
+        const at = new Date(c.classDate).getTime();
+        if (!latestRate.has(key) || latestRate.get(key).at < at) latestRate.set(key, { rate: Number(c.classRate) || 0, at });
+      }
+      for (const e of pastExtras) {
+        if (classStart(e) > now) continue;
+        for (const a of e.attendance || []) {
+          const sid = String(a.studentId);
+          if (a.status !== "Present" || !inScope(scope, sid) || (e.paidBy || []).some((p) => String(p.studentId) === sid)) continue;
+          const amount = Number.isFinite(e.classRate) && e.classRate >= 0 ? e.classRate : latestRate.get(`${sid}|${String(e.title).trim().toLowerCase()}`)?.rate || 0;
+          dueByStudent.set(sid, (dueByStudent.get(sid) || 0) + amount);
+          attendedUnpaidAmount += amount; attendedUnpaidCount += 1;
+        }
+      }
+      const missing = [...dueByStudent.keys()].filter((id) => !names.has(id) && valid(id));
+      if (missing.length) (await userModel.find({ _id: { $in: missing } }).select("name").lean()).forEach((u) => names.set(String(u._id), u.name));
+    }
     extras.filter((e) => new Date(e.classDate).getTime() === todayMs).forEach((e) => {
       const start = classStart(e), end = classEnd(e);
       today.push({ id: String(e._id), kind: e.type, title: e.title, time: hhmm(e.classTime), duration: e.classDuration, link: e.classLink, students: (e.studentsEnrolled || []).map((s) => names.get(String(s)) || "Student"), start, state: end <= now ? "done" : start <= now ? "live" : "later", attendanceMarked: false });

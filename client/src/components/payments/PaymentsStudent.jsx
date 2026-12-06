@@ -30,7 +30,7 @@ export default function PaymentsStudent() {
   const lists = useMemo(() => {
     const classes = ledger?.classes || [];
     return {
-      due: classes.filter((c) => c.state === "attended" && !c.paid), // fees are for classes you attended
+      due: [...classes].reverse().filter((c) => c.state === "attended" && !c.paid), // fees are for classes you attended
       upcoming: classes.filter((c) => c.state === "upcoming" && !c.paid),
       notbilled: classes.filter((c) => (c.state === "absent" || c.state === "awaiting") && !c.paid),
       paid: classes.filter((c) => c.paid),
@@ -55,7 +55,7 @@ export default function PaymentsStudent() {
         <p className="text-[10px] uppercase text-gray-300">{slotDay(c, { month: "short" })}</p>
       </div>
       <div className="min-w-0 flex-1">
-        <p className="font-medium truncate">{c.className}</p>
+        <p className="font-medium truncate">{c.className}{c.kind === "extra" && <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded-full bg-fuchsia-500/20 text-fuchsia-200 align-middle">Extra class</span>}</p>
         <p className="text-xs text-gray-400">{slotDay(c, { weekday: "short" })} · {slotTime(c)} · {c.duration}h{c.paid && c.paidAt ? ` · paid ${dayLabel(c.paidAt, { day: "numeric", month: "short" })}` : ""}</p>
       </div>
       <div className="text-right shrink-0">
